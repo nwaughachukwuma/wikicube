@@ -1,6 +1,10 @@
+import math
 import os
+import time
+from collections import deque
+from threading import Lock
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
@@ -37,6 +41,27 @@ async def check_user_agent(request: Request, call_next):
     return await call_next(request)
 
 
+RATE_LIMIT = 60
+RATE_WINDOW_SECONDS = 10
+request_times: deque[float] = deque()
+rate_lock = Lock()
+
+
+def enforce_rate_limit():
+    now = time.monotonic()
+    with rate_lock:
+        while request_times and now - request_times[0] >= RATE_WINDOW_SECONDS:
+            request_times.popleft()
+        if len(request_times) >= RATE_LIMIT:
+            retry_after = math.ceil(RATE_WINDOW_SECONDS - (now - request_times[0]))
+            raise HTTPException(
+                status_code=429,
+                detail="Rate limit exceeded",
+                headers={"Retry-After": str(retry_after)},
+            )
+        request_times.append(now)
+
+
 TaskType = Literal["search_document", "search_query", "classification", "clustering"]
 Dimensionality = Literal[256, 512, 768, 1536]
 
@@ -63,7 +88,11 @@ def health() -> str:
     return "Hello World!"
 
 
-@app.post("/generate-embeddings", response_model=EmbeddingResponse)
+@app.post(
+    "/generate-embeddings",
+    response_model=EmbeddingResponse,
+    dependencies=[Depends(enforce_rate_limit)],
+)
 def generate_embeddings(req: EmbeddingRequest):
     prefixed = [f"{TASK_PREFIXES[req.task_type]}{t}" for t in req.texts]
     embeddings = model.encode(prefixed, normalize_embeddings=True)

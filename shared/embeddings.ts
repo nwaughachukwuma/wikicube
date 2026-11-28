@@ -1,4 +1,5 @@
 /* ─── Wikicube Embeddings ─── */
+import { setTimeout } from "node:timers/promises";
 import { makeRetriable } from "p-retry";
 import { batchAll } from "./batch-ops";
 import { logger } from "./logger";
@@ -22,7 +23,7 @@ const BATCH_SIZE = 8;
 async function embedContent(
   batch: string[],
   taskType: TaskType = "RETRIEVAL_DOCUMENT",
-) {
+): Promise<number[][]> {
   const response = await fetch(`${EMBEDDINGS_BASE_URL}/generate-embeddings`, {
     method: "POST",
     headers: {
@@ -35,6 +36,13 @@ async function embedContent(
       dimensionality: 768,
     }),
   });
+
+  if (response.status === 429) {
+    const retryAfterSeconds = Number(response.headers.get("retry-after"));
+    log.warn(`Embedding service rate limited. Waiting ${retryAfterSeconds}s.`);
+    await setTimeout(retryAfterSeconds * 1000);
+    return embedContent(batch, taskType);
+  }
 
   if (!response.ok) {
     throw new Error(`Embedding service returned ${response.status}`);
